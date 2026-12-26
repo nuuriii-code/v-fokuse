@@ -77229,7 +77229,7 @@ function paintShelfProgress(book) {
 function paintShelf() {
   const books = [...shelf.values()].sort((a, b) => b.opened - a.opened);
   $('shelfStatus').hidden = books.length > 0;
-  $('shelfStatus').textContent = 'Добавь книгу TXT, FB2, PDF или EPUB — она останется здесь, даже если закрыть вкладку.';
+  $('shelfStatus').textContent = 'Добавь книгу TXT, FB2, PDF или EPUB — она останется на полке. Сканы PDF распознаются офлайн через OCR.';
   $('resume').hidden = books.length === 0;
   $('resume').dataset.id = books[0]?.id || '';
   $('bookList').replaceChildren();
@@ -77564,7 +77564,7 @@ $('file').onchange = async () => {
   $('message').textContent = '';
   $('shelfProgress').textContent = '';
   try {
-    if (!/\.(txt|fb2|pdf|epub)$/iu.test(file.name)) throw new Error('Можно добавить TXT, FB2, PDF с текстовым слоем или EPUB.');
+    if (!/\.(txt|fb2|pdf|epub)$/iu.test(file.name)) throw new Error('Можно добавить TXT, FB2, EPUB, PDF с текстом или скан (OCR).');
     if (file.size > 20 * 1024 * 1024) throw new Error('Файл больше 20 МБ. Попробуй открыть книгу по частям.');
     let book, title = file.name, key, cover = null;
     const buffer = new Uint8Array(await file.arrayBuffer());
