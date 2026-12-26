@@ -54,6 +54,7 @@
   .cover { width:44px; height:62px; object-fit:cover; border-radius:5px; border:1px solid var(--line); flex:0 0 auto; background:var(--bg); }
   .shelfTools { margin-top:14px; }
   .shelfTools button { padding:6px 11px; font-size:.88rem; }
+  #appVersion { font-size:.82rem; margin-left:auto; }
   #title { overflow-wrap:anywhere; }
   #title:focus { outline:none; }
   .bookInfo small { display:block; }
@@ -104,7 +105,9 @@
     <div class="row shelfTools">
       <button type="button" id="exportShelf">Экспорт полки</button>
       <button type="button" id="importShelf">Импорт полки</button>
+      <button type="button" id="checkUpdate" hidden>Проверить обновления</button>
       <input type="file" id="importFile" accept=".json,application/json" hidden>
+      <span id="appVersion" class="muted" hidden></span>
     </div>
     <p id="shelfProgress" role="status"></p>
     <p id="message" role="status"></p>
@@ -77664,8 +77667,34 @@ new ResizeObserver(paintWord).observe($('stage'));
 theme(get('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 setRate(speed);
 load(tokenize(demo), 'Пробный текст');
+if (typeof AndroidHost !== 'undefined' && typeof AndroidHost.checkUpdates === 'function') {
+  $('checkUpdate').hidden = false;
+  $('checkUpdate').onclick = () => {
+    try { AndroidHost.checkUpdates(); }
+    catch { $('message').textContent = 'Не удалось запустить проверку обновлений.'; }
+  };
+  if (typeof AndroidHost.appVersion === 'function') {
+    try {
+      const version = $('appVersion');
+      version.textContent = 'Версия ' + AndroidHost.appVersion();
+      version.hidden = false;
+    } catch {}
+  }
+}
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // Новый service worker активировался — перезагружаем страницу один раз, чтобы сразу открылась свежая версия.
+    if (!hadController || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('./sw.js').then(registration => {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) registration.update().catch(() => {});
+    });
+  }).catch(() => {});
 }
 shelfTransaction(['books'], 'readonly', tx => tx.objectStore('books').getAll()).then(books => {
   for (const book of books) if (!shelf.has(book.id)) shelf.set(book.id, book);
