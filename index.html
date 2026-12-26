@@ -77089,6 +77089,7 @@ async function getOcrWorker() {
     workerPath: base + 'worker.min.js',
     corePath: base + 'tesseract-core-simd-lstm.wasm.js',
     langPath: base + 'lang/',
+    gzip: false,
     logger: message => {
       if (message?.status === 'recognizing text') ocrStatus.hook?.(message.progress || 0);
     },

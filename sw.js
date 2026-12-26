@@ -1,12 +1,13 @@
 'use strict';
 // Service worker: offline shell for the installed reader. Version is filled in by build.py.
-const CACHE = 'in-focus-3dd875241769';
+const CACHE = 'in-focus-7c55f592b19d';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
 const OCR = [
   './vendor/ocr/tesseract.min.js',
   './vendor/ocr/worker.min.js',
   './vendor/ocr/tesseract-core-simd-lstm.wasm.js',
-  './vendor/ocr/lang/rus.traineddata.gz',
+  // Несжатая модель: Android упаковывает .gz-ассеты, снимая суффикс, поэтому везде берём .traineddata.
+  './vendor/ocr/lang/rus.traineddata',
 ];
 
 self.addEventListener('install', event => {
