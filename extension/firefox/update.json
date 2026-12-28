@@ -1,0 +1,18 @@
+{
+  "version": "1.1.0",
+  "zip": "https://github.com/nuuriii-code/v-fokuse/raw/main/v-fokuse-firefox-1.1.0.zip",
+  "files": {
+    "background.js": "682125c00a2f1c55a89ae9ef0c7bc5dd2d8535b5eccda67d17e5ae9e930520c6",
+    "extractor.js": "69690339c944d0c6574de2481f91138458e3fdfbab44ed27860ef66bd119a711",
+    "icons/icon-128.png": "81f3c99b4b6a219ef6d417b77fdb155f6e8d4628b3029e90a2b25dbc055bf19f",
+    "icons/icon-16.png": "98d6550f9d82158f9d9cb8f74f17b84b33d4a39ce14ca4d3ea9e3258a3bb1c45",
+    "icons/icon-32.png": "0672671a54aaaa6f710abcdb415cfc644c1fc71700660b99c1f4cdca0d504d98",
+    "icons/icon-48.png": "4390fb7c633e38eef386e34ad248b45bb5548e9f38b2cfe2070c41ac40bc3624",
+    "lib.js": "8eb66ebd5eb87370130ddb6d0e6e3b4a244538cd3553bf99a2788845161e58b7",
+    "manifest.json": "ae37fc16185ce442bac2feed9b1321a75ea9594348200a08cb571662f21d14a1",
+    "popup.css": "61a9e752e5f282b26d37793e356ada65e377e74ddff78d2d63a6a946c8f6148f",
+    "popup.html": "e9842a2c474cc167d57c9f067dda28dd482c8a7c66c05b5e8ac289533612ce40",
+    "popup.js": "80dfd6710c1c8b360861fc9eb1496671fd04a5aa9caace10abbe67c2105ca4f7",
+    "updater.js": "2d8cdeb25c4aac8da406c177075240a69770f1a8e1dac3b1d36bc84cf38abc51"
+  }
+}

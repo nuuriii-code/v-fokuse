@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>В фокусе — читать статью</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon-32.png" alt="" width="28" height="28">
+    <div>
+      <strong>В фокусе</strong>
+      <span>статья → читалка по одному слову</span>
+    </div>
+  </header>
+  <main>
+    <div id="updateBanner" class="banner" hidden>
+      <span id="updateBannerText"></span>
+      <button id="updateBannerBtn" type="button" class="small">Обновить</button>
+    </div>
+    <p id="status" role="status">Извлекаю текст статьи…</p>
+    <section id="result" hidden>
+      <label class="field">Заголовок
+        <input id="title" type="text" maxlength="300" autocomplete="off">
+      </label>
+      <label id="selWrap" class="check" hidden>
+        <input id="selOnly" type="checkbox">
+        Только выделенный фрагмент (<span id="selWords"></span> слов)
+      </label>
+      <p id="preview"></p>
+      <p id="stats"></p>
+    </section>
+    <div class="actions">
+      <button id="open" type="button" disabled>Читать в «В фокусе»</button>
+    </div>
+    <p id="message" role="status"></p>
+    <details id="settings">
+      <summary>Настройки</summary>
+      <div class="update">
+        <div class="update-head">
+          <span>Расширение <strong id="extVersion"></strong></span>
+          <button id="checkUpdate" type="button" class="secondary small">Проверить</button>
+        </div>
+        <p id="updateStatus" role="status">Проверяю обновления…</p>
+        <div id="updateActions" class="actions" hidden>
+          <button id="connectFolder" type="button" class="secondary small">Подключить папку расширения</button>
+          <button id="applyUpdate" type="button" class="small" hidden>Обновить сейчас</button>
+        </div>
+        <p id="updateHint" class="hint"></p>
+      </div>
+      <label class="field">Адрес читалки
+        <input id="readerUrl" type="url" spellcheck="false" autocomplete="off">
+      </label>
+      <div class="actions">
+        <button id="saveUrl" type="button" class="secondary">Сохранить адрес</button>
+      </div>
+      <p id="urlMessage" role="status"></p>
+    </details>
+  </main>
+  <script src="lib.js"></script>
+  <script src="extractor.js"></script>
+  <script src="updater.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
