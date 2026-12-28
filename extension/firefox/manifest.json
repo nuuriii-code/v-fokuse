@@ -32,6 +32,9 @@
     "storage",
     "alarms"
   ],
+  "host_permissions": [
+    "https://nuuriii-code.github.io/*"
+  ],
   "browser_specific_settings": {
     "gecko": {
       "id": "v-fokuse@nuuriii-code.github.io",
