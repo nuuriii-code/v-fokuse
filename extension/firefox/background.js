@@ -75,6 +75,10 @@ if (bgExt.alarms) {
   });
 }
 bgExt.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Сообщения принимаем только от собственных страниц расширения (попап/настройки), не извне.
+  if (!sender || sender.id !== bgExt.runtime.id) return false;
+  const ownOrigin = bgExt.runtime.getURL('');
+  if (sender.url && !String(sender.url).startsWith(ownOrigin)) return false;
   if (!message || typeof message.type !== 'string') return false;
   if (message.type === 'vfokuse-check-updates') {
     checkUpdatesAndApply().then(result => sendResponse(result)).catch(error => sendResponse({ error: String((error && error.message) || error) }));

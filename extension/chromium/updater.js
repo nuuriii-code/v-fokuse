@@ -1,10 +1,17 @@
 'use strict';
-// Автообновление распакованного расширения: проверяем update.json на GitHub Pages,
-// скачиваем файлы новой версии, сверяем SHA-256 и записываем в папку расширения,
+// Автообновление распакованного расширения: проверяем подписанный update.json на GitHub Pages,
+// скачиваем файлы новой версии, сверяем SHA-256 каждого файла и записываем в папку расширения,
 // которую пользователь один раз выбрал в попапе. После записи — перезагрузка расширения.
+// Подпись ленты (ECDSA P-256) проверяется публичным ключом, зашитым ниже: без приватного ключа
+// из офлайн-бэкапа подменить update.json и файлы нельзя даже при компрометации GitHub-аккаунта.
 const UPDATE_ORIGIN = 'https://nuuriii-code.github.io/v-fokuse/extension/';
+const UPDATE_PUBLIC_KEY = 'BOCTUzoHSxTN6C7kieglNgPg7idrn4Li6zw79zKrPvkrYy3CNujHgpVWLqpXUTVf+8R12hPcZjlq47ALVJLUmkE=';
 const UPDATE_DB_NAME = 'vfokuse-extension-updates';
 const UPDATE_STORE = 'handles';
+const UPDATE_MANIFEST_MAX_BYTES = 256 * 1024;
+const UPDATE_MAX_FILES = 64;
+const UPDATE_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const UPDATE_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 
 function updateExtensionApi() {
   return globalThis.browser || globalThis.chrome;
@@ -36,15 +43,125 @@ function compareVersions(a, b) {
   return 0;
 }
 
+function updateBytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function updateBase64ToBytes(value) {
+  const normalized = String(value).replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function updateBase64Url(bytes) {
+  return updateBytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function updateCanonicalPayload(version, files) {
+  const lines = Object.keys(files).sort().map(path => path + ':' + files[path]);
+  return 'vfokuse-extension-update-v1\n' + version + '\n' + lines.join('\n');
+}
+
+let updatePublicKeyPromise = null;
+function updatePublicKey() {
+  if (!updatePublicKeyPromise) {
+    updatePublicKeyPromise = crypto.subtle.importKey(
+      'raw', updateBase64ToBytes(UPDATE_PUBLIC_KEY),
+      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'],
+    ).catch(error => {
+      updatePublicKeyPromise = null;
+      throw error;
+    });
+  }
+  return updatePublicKeyPromise;
+}
+
+function validUpdatePath(relativePath) {
+  if (typeof relativePath !== 'string' || !relativePath || relativePath.length > 160) return false;
+  if (!/^[A-Za-z0-9._\/-]+$/.test(relativePath) || relativePath.includes('..') || relativePath.startsWith('/')) return false;
+  return relativePath.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+async function validateUpdateInfo(info) {
+  if (!info || typeof info !== 'object' || Array.isArray(info)) throw new Error('некорректный формат update.json');
+  if (typeof info.version !== 'string' || !/^\d+(?:\.\d+){0,3}$/.test(info.version)) {
+    throw new Error('некорректная версия в update.json');
+  }
+  if (!info.files || typeof info.files !== 'object' || Array.isArray(info.files)) {
+    throw new Error('некорректный список файлов в update.json');
+  }
+  const names = Object.keys(info.files);
+  if (!names.length || names.length > UPDATE_MAX_FILES) throw new Error('некорректное число файлов в update.json');
+  const files = {};
+  for (const path of names) {
+    if (!validUpdatePath(path)) throw new Error('Недопустимый путь в обновлении: ' + path);
+    const hash = info.files[path];
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) {
+      throw new Error('В обновлении нет корректного SHA-256 для файла ' + path);
+    }
+    files[path] = hash;
+  }
+  if (!Object.prototype.hasOwnProperty.call(files, 'manifest.json')) throw new Error('В обновлении нет manifest.json');
+  if (info.zip !== undefined && (typeof info.zip !== 'string' || !/^https:\/\//.test(info.zip) || info.zip.length > 600)) {
+    throw new Error('некорректная ссылка на архив в update.json');
+  }
+  if (typeof info.signature !== 'string' || info.signature.length > 200) throw new Error('В update.json нет подписи.');
+  let signature;
+  try { signature = updateBase64ToBytes(info.signature); } catch { throw new Error('Подпись update.json повреждена.'); }
+  if (signature.length !== 64) throw new Error('Подпись update.json повреждена.');
+  const key = await updatePublicKey();
+  const payload = new TextEncoder().encode(updateCanonicalPayload(info.version, files));
+  const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, payload);
+  if (!valid) throw new Error('Подпись update.json не совпала: обновление отклонено.');
+  return { version: info.version, zip: info.zip || '', files, signature: info.signature };
+}
+
+async function readResponseLimited(response, maxBytes) {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw new Error('файл обновления слишком большой');
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error('файл обновления слишком большой');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+    return out;
+  }
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > maxBytes) throw new Error('файл обновления слишком большой');
+  return new Uint8Array(buffer);
+}
+
 async function fetchUpdateInfo() {
   const response = await fetch(UPDATE_MANIFEST_URL + '?t=' + Date.now(), { cache: 'no-store' });
   if (!response.ok) throw new Error('сервер обновлений ответил HTTP ' + response.status);
+  const bytes = await readResponseLimited(response, UPDATE_MANIFEST_MAX_BYTES);
   let info;
-  try { info = await response.json(); } catch { throw new Error('не удалось разобрать update.json'); }
-  if (!info || typeof info.version !== 'string' || !info.files || typeof info.files !== 'object' || Array.isArray(info.files)) {
-    throw new Error('некорректный формат update.json');
-  }
-  return info;
+  try { info = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('не удалось разобрать update.json'); }
+  return await validateUpdateInfo(info);
 }
 
 async function checkForUpdate() {
@@ -127,25 +244,29 @@ async function writeFileToDirectory(root, relativePath, bytes) {
   }
 }
 
-async function applyUpdate(handle, info) {
+async function applyUpdate(handle, rawInfo) {
+  const info = await validateUpdateInfo(rawInfo);
   const base = UPDATE_ORIGIN + UPDATE_VARIANT + '/';
   const entries = Object.entries(info.files);
-  if (!entries.length) throw new Error('В манифесте обновления нет файлов.');
+  let totalBytes = 0;
   const downloaded = [];
-  for (const [relativePath, expectedValue] of entries) {
-    if (!/^[A-Za-z0-9._\/-]+$/.test(relativePath) || relativePath.includes('..') || relativePath.startsWith('/')) {
-      throw new Error('Недопустимый путь в обновлении: ' + relativePath);
-    }
-    const expected = typeof expectedValue === 'string' ? expectedValue : expectedValue && expectedValue.sha256;
+  for (const [relativePath, expectedHash] of entries) {
     const url = base + relativePath + '?v=' + encodeURIComponent(info.version);
     const response = await fetch(url, { cache: 'no-store' });
     if (!response.ok) throw new Error('Не удалось скачать ' + relativePath + ': HTTP ' + response.status);
-    const buffer = await response.arrayBuffer();
-    if (expected) {
-      const actual = await sha256Hex(buffer);
-      if (actual !== String(expected).toLowerCase()) throw new Error('Файл ' + relativePath + ' не прошёл проверку SHA-256.');
+    const bytes = await readResponseLimited(response, UPDATE_MAX_FILE_BYTES);
+    totalBytes += bytes.length;
+    if (totalBytes > UPDATE_MAX_TOTAL_BYTES) throw new Error('Обновление слишком большое.');
+    const actual = await sha256Hex(bytes);
+    if (actual !== expectedHash) throw new Error('Файл ' + relativePath + ' не прошёл проверку SHA-256.');
+    if (relativePath === 'manifest.json') {
+      let manifest;
+      try { manifest = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('Новый manifest.json повреждён.'); }
+      if (manifest.manifest_version !== 3 || manifest.version !== info.version || !/В фокусе/i.test(String(manifest.name || ''))) {
+        throw new Error('Новый manifest.json не соответствует версии обновления.');
+      }
     }
-    downloaded.push([relativePath, new Uint8Array(buffer)]);
+    downloaded.push([relativePath, bytes]);
   }
   // manifest.json записываем последним: если загрузка оборвётся, версия не станет «наполовину новой».
   downloaded.sort((a, b) => Number(a[0] === 'manifest.json') - Number(b[0] === 'manifest.json'));

@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: file:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file:; font-src 'self' data:; connect-src 'self' data: blob: file:; worker-src 'self' blob: file:; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#a43530">
 <meta name="description" content="Читалка по одному слову: TXT, FB2, EPUB, PDF и сканы (OCR). Работает офлайн.">
@@ -80,6 +81,10 @@
   mark { background:transparent; color:var(--accent); font-weight:700; }
   .import { margin-top:14px; }
   textarea { width:100%; resize:vertical; min-height:6rem; margin:10px 0 4px; padding:10px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; }
+  dialog input[type=password] { width:100%; margin:8px 0 4px; padding:10px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; }
+  dialog label { display:block; margin-top:10px; }
+  #passError { margin-top:8px; color:var(--accent); min-height:1.2em; }
+  #passError:empty { display:none; }
   #message { margin-top:10px; color:var(--accent); }
   #message:empty { display:none; }
   footer { margin-top:14px; font-size:.86rem; }
@@ -105,6 +110,7 @@
     <div class="row shelfTools">
       <button type="button" id="exportShelf">Экспорт полки</button>
       <button type="button" id="importShelf">Импорт полки</button>
+      <button type="button" id="security" hidden>Защита полки</button>
       <button type="button" id="checkUpdate" hidden>Проверить обновления</button>
       <input type="file" id="importFile" accept=".json,application/json" hidden>
       <span id="appVersion" class="muted" hidden></span>
@@ -143,6 +149,32 @@
   <div class="row">
     <button type="button" id="cancelRemove" autofocus>Отмена</button>
     <button type="button" id="confirmRemove">Убрать</button>
+  </div>
+</dialog>
+<dialog class="card" id="passDialog" aria-labelledby="passTitle" aria-describedby="passText">
+  <form id="passForm" method="dialog">
+    <h2 id="passTitle">Пароль</h2>
+    <p id="passText" class="muted"></p>
+    <label for="passInput">Пароль</label>
+    <input id="passInput" type="password" minlength="0" autocomplete="current-password" spellcheck="false">
+    <label for="passConfirm" id="passConfirmWrap" hidden>Повтори пароль
+      <input id="passConfirm" type="password" autocomplete="new-password" spellcheck="false">
+    </label>
+    <p id="passError" role="alert"></p>
+    <div class="row">
+      <button type="button" id="passCancel">Отмена</button>
+      <button type="submit" id="passOk">ОК</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="card" id="securityDialog" aria-labelledby="securityTitle">
+  <h2 id="securityTitle">Защита полки</h2>
+  <p id="securityStatus"></p>
+  <p class="muted">Книги, названия, обложки и прогресс хранятся на устройстве только в зашифрованном виде (AES-256-GCM). Файл экспорта полки тоже шифруется паролем.</p>
+  <div class="row">
+    <button type="button" id="setPassword">Защитить паролем</button>
+    <button type="button" id="removePassword" hidden>Снять пароль</button>
+    <button type="button" id="closeSecurity">Закрыть</button>
   </div>
 </dialog>
 <script src="vendor/ocr/tesseract.min.js"></script>
@@ -76660,6 +76692,14 @@ const demo = 'Однажды вечером город притих, и в ок�
 const prefix = 'in-focus-v1:';
 function get(key) { try { return localStorage.getItem(prefix + key); } catch { return null; } }
 function save(key, value) { try { localStorage.setItem(prefix + key, value); } catch {} }
+// Защита от сжатых бомб и огромных ссылок/архивов: распаковка всегда ограничена по размеру.
+const LIMIT_ARTICLE_BYTES = 8 * 1024 * 1024;
+const LIMIT_EPUB_ENTRY = 8 * 1024 * 1024;
+const LIMIT_EPUB_NESTED = 20 * 1024 * 1024;
+const LIMIT_EPUB_TOTAL = 64 * 1024 * 1024;
+const LIMIT_ZIP_ENTRIES = 4096;
+const LIMIT_BACKUP_FILE = 64 * 1024 * 1024;
+const LIMIT_BACKUP_BOOKS = 1000;
 let words = [], breaks = [], index = 0, bookKey = '', playing = false, ended = false, timer, importId = 0;
 let speed = Number(get('speed')) || 300;
 const glyphs = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ru', {granularity:'grapheme'}) : null;
@@ -76880,6 +76920,29 @@ function htmlToText(html) {
   flush();
   return blocks.join('\n\n');
 }
+async function readStreamLimited(readable, maxBytes, message) {
+  const reader = readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        throw new Error(message);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return out;
+}
 function readZipDirectory(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
@@ -76888,6 +76951,7 @@ function readZipDirectory(bytes) {
   }
   if (eocd < 0) throw new Error('Не удалось прочитать EPUB: файл повреждён или это не EPUB.');
   const count = view.getUint16(eocd + 10, true);
+  if (count > LIMIT_ZIP_ENTRIES) throw new Error('В EPUB слишком много файлов.');
   let offset = view.getUint32(eocd + 16, true);
   if (offset === 0xffffffff) throw new Error('EPUB больше 4 ГБ не поддерживается.');
   const entries = new Map();
@@ -76895,30 +76959,39 @@ function readZipDirectory(bytes) {
     if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) throw new Error('Не удалось прочитать EPUB: повреждён список файлов.');
     const method = view.getUint16(offset + 10, true);
     const compressedSize = view.getUint32(offset + 20, true);
+    const uncompressedSize = view.getUint32(offset + 24, true);
     const nameLength = view.getUint16(offset + 28, true);
     const extraLength = view.getUint16(offset + 30, true);
     const commentLength = view.getUint16(offset + 32, true);
     const localOffset = view.getUint32(offset + 42, true);
     const name = utf8.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
-    entries.set(name, {method, compressedSize, localOffset});
+    entries.set(name, {method, compressedSize, uncompressedSize, localOffset});
     offset += 46 + nameLength + extraLength + commentLength;
   }
   return entries;
 }
-async function inflateRaw(data) {
+async function inflateRaw(data, maxBytes = LIMIT_EPUB_ENTRY) {
   if (typeof DecompressionStream === 'undefined') throw new Error('Этот браузер не умеет распаковывать EPUB. Открой читалку в свежем Chrome, Edge или Firefox.');
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  return readStreamLimited(stream, maxBytes, 'Файл внутри EPUB слишком большой после распаковки.');
 }
-async function readZipEntry(bytes, entry) {
+async function readZipEntry(bytes, entry, budget, maxEntry = LIMIT_EPUB_ENTRY) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const at = entry.localOffset;
   if (at + 30 > bytes.length || view.getUint32(at, true) !== 0x04034b50) throw new Error('Не удалось прочитать EPUB: файл повреждён.');
   const start = at + 30 + view.getUint16(at + 26, true) + view.getUint16(at + 28, true);
+  if (start + entry.compressedSize > bytes.length) throw new Error('Не удалось прочитать EPUB: файл повреждён.');
+  if (entry.uncompressedSize > maxEntry) throw new Error('Файл внутри EPUB слишком большой.');
+  const limit = Math.min(maxEntry, budget.remaining);
+  if (limit <= 0) throw new Error('Содержимое EPUB слишком большое.');
   const data = bytes.subarray(start, start + entry.compressedSize);
-  if (entry.method === 0) return data;
-  if (entry.method === 8) return inflateRaw(data);
-  throw new Error('Не удалось распаковать EPUB: неподдерживаемый способ сжатия.');
+  let out;
+  if (entry.method === 0) out = data;
+  else if (entry.method === 8) out = await inflateRaw(data, limit);
+  else throw new Error('Не удалось распаковать EPUB: неподдерживаемый способ сжатия.');
+  if (out.length > limit) throw new Error('Содержимое EPUB слишком большое.');
+  budget.remaining -= out.length;
+  return out;
 }
 function resolvePath(base, href) {
   let clean;
@@ -76933,19 +77006,20 @@ function resolvePath(base, href) {
   }
   return out.join('/');
 }
-async function parseEpub(bytes, depth = 0) {
+async function parseEpub(bytes, depth = 0, budget = {remaining: LIMIT_EPUB_TOTAL}) {
+  if (depth > 3) throw new Error('Слишком глубокая вложенность EPUB.');
   const entries = readZipDirectory(bytes);
   if (!entries.has('META-INF/container.xml') && depth < 3) {
     // Иногда EPUB лежит внутри обычного ZIP-архива: распаковываем вложенный файл.
     const nested = [...entries.keys()]
       .filter(name => /\.epub$/iu.test(name) && !name.endsWith('/'))
       .sort((a, b) => entries.get(b).compressedSize - entries.get(a).compressedSize)[0];
-    if (nested) return parseEpub(await readZipEntry(bytes, entries.get(nested)), depth + 1);
+    if (nested) return parseEpub(await readZipEntry(bytes, entries.get(nested), budget, LIMIT_EPUB_NESTED), depth + 1, budget);
   }
   const read = name => {
     const entry = entries.get(name);
     if (!entry) return null;
-    return readZipEntry(bytes, entry);
+    return readZipEntry(bytes, entry, budget);
   };
   const container = await read('META-INF/container.xml');
   if (!container) throw new Error('Не удалось прочитать EPUB: нет файла META-INF/container.xml.');
@@ -77180,12 +77254,106 @@ async function extractPdf(bytes, onProgress, shouldStop = () => false) {
     await task.destroy().catch(() => {});
   }
 }
+// ---- Шифрование полки и резервных копий (AES-256-GCM, PBKDF2-SHA-256) ----
+// Книги, названия, обложки, прогресс и тексты лежат в IndexedDB только в зашифрованном виде.
+// По умолчанию ключ данных обёрнут неэкспортируемым ключом устройства (CryptoKey в IndexedDB);
+// по желанию пользователь защищает полку паролем — тогда ключ оборачивается ключом из PBKDF2.
+const SHELF_KEY_STORE = 'keys';
+const SHELF_WRAP_AAD_DEVICE = 'in-focus-key-wrap-v1:device';
+const SHELF_WRAP_AAD_PASSPHRASE = 'in-focus-key-wrap-v1:passphrase';
+const BACKUP_AAD = 'in-focus-backup-v2';
+const BACKUP_PBKDF2_ITERATIONS = 600000;
+const enc = new TextEncoder();
+const strictDec = new TextDecoder('utf-8', {fatal:true});
+let shelfKey = null, shelfKeyRaw = null, shelfKeyMode = 'device', shelfLocked = true, lastShelfKeyError = '';
+// Записи в полку идут строго по очереди: расшифровка/шифрование асинхронные (WebCrypto),
+// и без очереди два быстрых сохранения прогресса могли бы перезаписать более новое старым.
+let shelfWriteQueue = Promise.resolve();
+function queueShelfWrite(task) {
+  const run = shelfWriteQueue.then(task, task);
+  shelfWriteQueue = run.then(() => {}, () => {});
+  return run;
+}
+const shelfCrypto = {
+  b64(bytes) {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(binary);
+  },
+  unb64(value) {
+    const binary = atob(String(value));
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+    return out;
+  },
+  random(length) { return crypto.getRandomValues(new Uint8Array(length)); },
+};
+function cryptoAvailable() {
+  return typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.encrypt === 'function';
+}
+async function importShelfAesKey(raw) {
+  return crypto.subtle.importKey('raw', raw, {name:'AES-GCM'}, false, ['encrypt', 'decrypt']);
+}
+async function encryptBytesWithKey(key, bytes, aadText) {
+  const iv = shelfCrypto.random(12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    {name:'AES-GCM', iv, additionalData:enc.encode(aadText)}, key, bytes,
+  ));
+  return {iv:shelfCrypto.b64(iv), ct:shelfCrypto.b64(ct)};
+}
+async function decryptBytesWithKey(key, record, aadText) {
+  if (!record || typeof record.iv !== 'string' || typeof record.ct !== 'string') throw new Error('повреждённые данные');
+  const iv = shelfCrypto.unb64(record.iv), ct = shelfCrypto.unb64(record.ct);
+  if (iv.length !== 12 || ct.length < 16) throw new Error('повреждённые данные');
+  const plain = await crypto.subtle.decrypt(
+    {name:'AES-GCM', iv, additionalData:enc.encode(aadText)}, key, ct,
+  );
+  return new Uint8Array(plain);
+}
+async function encryptShelfText(text, aadText) {
+  if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+  return encryptBytesWithKey(shelfKey, enc.encode(text), aadText);
+}
+async function decryptShelfText(record, aadText) {
+  if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+  return strictDec.decode(await decryptBytesWithKey(shelfKey, record, aadText));
+}
+async function encryptShelfJson(value, aadText) {
+  if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+  return encryptBytesWithKey(shelfKey, enc.encode(JSON.stringify(value)), aadText);
+}
+async function decryptShelfJson(record, aadText) {
+  if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+  const value = JSON.parse(strictDec.decode(await decryptBytesWithKey(shelfKey, record, aadText)));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('повреждённые данные');
+  return value;
+}
+async function derivePasswordKey(password, salt, iterations) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    {name:'PBKDF2', salt, iterations, hash:'SHA-256'}, base, {name:'AES-GCM', length:256}, false, ['encrypt', 'decrypt'],
+  );
+}
+async function wrapShelfDataKey(raw, wrappingKey, aadText) {
+  const iv = shelfCrypto.random(12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:enc.encode(aadText)}, wrappingKey, raw));
+  return {iv:shelfCrypto.b64(iv), ct:shelfCrypto.b64(ct)};
+}
+async function unwrapShelfDataKey(wrapped, wrappingKey, aadText) {
+  if (!wrapped || typeof wrapped.iv !== 'string' || typeof wrapped.ct !== 'string') throw new Error('Ключ полки повреждён.');
+  const iv = shelfCrypto.unb64(wrapped.iv), ct = shelfCrypto.unb64(wrapped.ct);
+  if (iv.length !== 12 || ct.length !== 48) throw new Error('Ключ полки повреждён.');
+  return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv, additionalData:enc.encode(aadText)}, wrappingKey, ct));
+}
 function openShelf() {
   return dbPromise ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('in-focus-shelf', 1);
+    const request = indexedDB.open('in-focus-shelf', 2);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore('books', {keyPath:'id'});
-      request.result.createObjectStore('texts');
+      const db = request.result;
+      if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', {keyPath:'id'});
+      if (!db.objectStoreNames.contains('texts')) db.createObjectStore('texts');
+      if (!db.objectStoreNames.contains(SHELF_KEY_STORE)) db.createObjectStore(SHELF_KEY_STORE);
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -77198,6 +77366,195 @@ function openShelf() {
     request.onerror = () => reject(request.error);
   });
 }
+async function dbGet(store, key) {
+  const db = await openShelf();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const request = tx.objectStore(store).get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function dbGetAll(store) {
+  const db = await openShelf();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const request = tx.objectStore(store).getAll();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function dbGetAllKeys(store) {
+  const db = await openShelf();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const request = tx.objectStore(store).getAllKeys();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function dbPut(store, value, key = null) {
+  const db = await openShelf();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    if (key === null) tx.objectStore(store).put(value);
+    else tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Операция с полкой отменена.'));
+  });
+}
+async function dbDelete(store, key) {
+  const db = await openShelf();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Операция с полкой отменена.'));
+  });
+}
+async function createDeviceKey() {
+  const key = await crypto.subtle.generateKey({name:'AES-GCM', length:256}, false, ['encrypt', 'decrypt']);
+  try { await dbPut(SHELF_KEY_STORE, key, 'device'); }
+  catch { throw new Error('Браузер не умеет хранить ключ шифрования полки на этом устройстве.'); }
+  return key;
+}
+async function initShelfKey() {
+  if (!cryptoAvailable()) throw new Error('шифрование недоступно в этом браузере');
+  let record = await dbGet(SHELF_KEY_STORE, 'shelf');
+  if (!record) {
+    const raw = shelfCrypto.random(32);
+    const device = await createDeviceKey();
+    const wrapped = await wrapShelfDataKey(raw, device, SHELF_WRAP_AAD_DEVICE);
+    record = {mode:'device', wrapped};
+    await dbPut(SHELF_KEY_STORE, record, 'shelf');
+    shelfKeyRaw = raw;
+    shelfKey = await importShelfAesKey(raw);
+    shelfKeyMode = 'device';
+    return {unlocked:true, mode:'device'};
+  }
+  if (record.mode === 'device') {
+    const device = await dbGet(SHELF_KEY_STORE, 'device');
+    if (!device) throw new Error('ключ устройства для полки не найден');
+    const raw = await unwrapShelfDataKey(record.wrapped, device, SHELF_WRAP_AAD_DEVICE);
+    shelfKeyRaw = raw;
+    shelfKey = await importShelfAesKey(raw);
+    shelfKeyMode = 'device';
+    return {unlocked:true, mode:'device'};
+  }
+  if (record.mode === 'passphrase') {
+    shelfKey = null;
+    shelfKeyRaw = null;
+    shelfKeyMode = 'passphrase';
+    return {unlocked:false, mode:'passphrase'};
+  }
+  throw new Error('неизвестный формат ключа полки');
+}
+function shelfKeyRecordPassphrase(password) {
+  return dbGet(SHELF_KEY_STORE, 'shelf').then(async record => {
+    if (!record || record.mode !== 'passphrase' || !record.salt || !Number.isInteger(record.iterations)) {
+      throw new Error('Полка не защищена паролем.');
+    }
+    const salt = shelfCrypto.unb64(record.salt);
+    const kek = await derivePasswordKey(password, salt, record.iterations);
+    try { await unwrapShelfDataKey(record.wrapped, kek, SHELF_WRAP_AAD_PASSPHRASE); }
+    catch { throw new Error('Неверный пароль.'); }
+    return true;
+  });
+}
+async function unlockShelfWithPassword(password) {
+  const record = await dbGet(SHELF_KEY_STORE, 'shelf');
+  if (!record || record.mode !== 'passphrase') throw new Error('Полка не защищена паролем.');
+  const salt = shelfCrypto.unb64(record.salt);
+  const kek = await derivePasswordKey(password, salt, record.iterations);
+  let raw;
+  try { raw = await unwrapShelfDataKey(record.wrapped, kek, SHELF_WRAP_AAD_PASSPHRASE); }
+  catch { throw new Error('Неверный пароль.'); }
+  shelfKeyRaw = raw;
+  shelfKey = await importShelfAesKey(raw);
+  shelfKeyMode = 'passphrase';
+}
+async function setShelfPassword(password) {
+  if (!shelfKey || !shelfKeyRaw) throw new Error('Полка заблокирована.');
+  const salt = shelfCrypto.random(16);
+  const iterations = BACKUP_PBKDF2_ITERATIONS;
+  const kek = await derivePasswordKey(password, salt, iterations);
+  const wrapped = await wrapShelfDataKey(shelfKeyRaw, kek, SHELF_WRAP_AAD_PASSPHRASE);
+  const record = {mode:'passphrase', salt:shelfCrypto.b64(salt), iterations, wrapped};
+  await dbPut(SHELF_KEY_STORE, record, 'shelf');
+  try { await dbDelete(SHELF_KEY_STORE, 'device'); } catch {}
+  shelfKeyMode = 'passphrase';
+}
+async function removeShelfPassword() {
+  if (!shelfKey || !shelfKeyRaw) throw new Error('Полка заблокирована.');
+  const device = await createDeviceKey();
+  const wrapped = await wrapShelfDataKey(shelfKeyRaw, device, SHELF_WRAP_AAD_DEVICE);
+  await dbPut(SHELF_KEY_STORE, {mode:'device', wrapped}, 'shelf');
+  shelfKeyMode = 'device';
+}
+async function migrateShelfEncryption() {
+  if (!shelfKey) return;
+  const books = await dbGetAll('books');
+  for (const record of books) {
+    if (!record || record.enc || typeof record.id !== 'string') continue;
+    const {id, ...meta} = record;
+    await dbPut('books', {id, enc: await encryptShelfJson(meta, 'in-focus-book:' + id)});
+  }
+  const keys = await dbGetAllKeys('texts');
+  for (const id of keys) {
+    const value = await dbGet('texts', id);
+    if (typeof value === 'string') await dbPut('texts', await encryptShelfText(value, 'in-focus-text:' + id), id);
+  }
+}
+async function loadShelfFromDb() {
+  if (!shelfKey) return;
+  const records = await dbGetAll('books');
+  for (const record of records) {
+    if (!record || typeof record.id !== 'string' || !record.enc) continue;
+    try {
+      const meta = await decryptShelfJson(record.enc, 'in-focus-book:' + record.id);
+      shelf.set(record.id, {id:record.id, ...meta});
+    } catch {}
+  }
+}
+async function encryptShelfBackup(books, password) {
+  const payload = JSON.stringify({app:'in-focus', version:2, exportedAt:new Date().toISOString(), books});
+  const salt = shelfCrypto.random(16);
+  const iterations = BACKUP_PBKDF2_ITERATIONS;
+  const key = await derivePasswordKey(password, salt, iterations);
+  const iv = shelfCrypto.random(12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    {name:'AES-GCM', iv, additionalData:enc.encode(BACKUP_AAD)}, key, enc.encode(payload),
+  ));
+  return JSON.stringify({
+    app:'in-focus',
+    encrypted:true,
+    format:'in-focus-backup-v2',
+    kdf:{name:'PBKDF2', hash:'SHA-256', iterations, salt:shelfCrypto.b64(salt)},
+    cipher:{name:'AES-GCM', iv:shelfCrypto.b64(iv)},
+    ciphertext:shelfCrypto.b64(ct),
+  });
+}
+async function decryptShelfBackup(envelope, password) {
+  const kdf = envelope.kdf || {}, cipher = envelope.cipher || {};
+  if (kdf.name !== 'PBKDF2' || kdf.hash !== 'SHA-256' || !Number.isInteger(kdf.iterations) || kdf.iterations < 100000 || kdf.iterations > 2000000) {
+    throw new Error('некорректные параметры шифрования файла.');
+  }
+  let salt, iv, ct;
+  try { salt = shelfCrypto.unb64(kdf.salt); iv = shelfCrypto.unb64(cipher.iv); ct = shelfCrypto.unb64(envelope.ciphertext); }
+  catch { throw new Error('файл повреждён.'); }
+  if (salt.length < 8 || iv.length !== 12 || ct.length < 16 || ct.length > 100 * 1024 * 1024) throw new Error('файл повреждён.');
+  const key = await derivePasswordKey(password, salt, kdf.iterations);
+  let plain;
+  try { plain = await crypto.subtle.decrypt({name:'AES-GCM', iv, additionalData:enc.encode(BACKUP_AAD)}, key, ct); }
+  catch { throw new Error('Неверный пароль или файл повреждён.'); }
+  let data;
+  try { data = JSON.parse(strictDec.decode(new Uint8Array(plain))); }
+  catch { throw new Error('файл повреждён.'); }
+  if (data?.app !== 'in-focus' || !Array.isArray(data.books)) throw new Error('Это не файл полки «В фокусе».');
+  return data;
+}
 async function shelfTransaction(stores, mode, run) {
   const db = await openShelf();
   return new Promise((resolve, reject) => {
@@ -77208,12 +77565,13 @@ async function shelfTransaction(stores, mode, run) {
   });
 }
 function updateShelfBook(id, changes) {
-  return shelfTransaction(['books'], 'readwrite', tx => {
-    const store = tx.objectStore('books');
-    const request = store.get(id);
-    request.onsuccess = () => {
-      if (request.result) store.put({...request.result, ...changes});
-    };
+  return queueShelfWrite(async () => {
+    if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+    const record = await dbGet('books', id);
+    if (!record || !record.enc) return;
+    const meta = await decryptShelfJson(record.enc, 'in-focus-book:' + id);
+    const merged = {...meta, ...changes};
+    await dbPut('books', {id, enc: await encryptShelfJson(merged, 'in-focus-book:' + id)});
   });
 }
 function bookProgress(book) {
@@ -77231,8 +77589,13 @@ function paintShelfProgress(book) {
 }
 function paintShelf() {
   const books = [...shelf.values()].sort((a, b) => b.opened - a.opened);
-  $('shelfStatus').hidden = books.length > 0;
-  $('shelfStatus').textContent = 'Добавь книгу TXT, FB2, PDF или EPUB — она останется на полке. Сканы PDF распознаются офлайн через OCR.';
+  if (shelfLocked) {
+    $('shelfStatus').hidden = false;
+    $('shelfStatus').textContent = 'Полка защищена паролем. Нажми «Защита полки», чтобы ввести пароль и увидеть книги.';
+  } else {
+    $('shelfStatus').hidden = books.length > 0;
+    $('shelfStatus').textContent = 'Добавь книгу TXT, FB2, PDF или EPUB — она останется на полке. Сканы PDF распознаются офлайн через OCR.';
+  }
   $('resume').hidden = books.length === 0;
   $('resume').dataset.id = books[0]?.id || '';
   $('bookList').replaceChildren();
@@ -77242,7 +77605,7 @@ function paintShelf() {
     li.className = 'row book';
     const info = document.createElement('div');
     info.className = 'bookInfo';
-    if (book.cover) {
+    if (typeof book.cover === 'string' && /^data:image\/(?:jpeg|jpg|png|webp|gif|bmp);base64,/u.test(book.cover)) {
       const cover = document.createElement('img');
       cover.className = 'cover';
       cover.alt = '';
@@ -77304,82 +77667,94 @@ async function readFromShelf(bookId, restart = false) {
   $('message').textContent = '';
   $('shelfProgress').textContent = '';
   try {
-    const text = await shelfTransaction(['texts'], 'readonly', tx => tx.objectStore('texts').get(bookId));
+    if (!shelfKey) throw new Error();
+    const record = await dbGet('texts', bookId);
     if (task !== importId) return;
-    if (typeof text !== 'string') throw new Error();
+    if (!record || !record.ct) throw new Error();
+    const text = await decryptShelfText(record, 'in-focus-text:' + bookId);
+    if (task !== importId) return;
     showBook(book, tokenize(text));
     if (restart && ended) go(0);
   } catch {
     if (task === importId) $('message').textContent = 'Не удалось открыть книгу с полки. Попробуй добавить исходный файл снова.';
   }
 }
-async function putOnShelf(text, title, count, legacyKey, cover = null) {
-  const db = await openShelf();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(['books', 'texts'], 'readwrite');
-    const texts = tx.objectStore('texts');
-    const books = tx.objectStore('books');
-    let entry;
-    function assign(suffix) {
-      const id = suffix ? `${legacyKey}:${suffix}` : legacyKey;
-      const read = texts.get(id);
-      read.onsuccess = () => {
-        if (read.result !== undefined && read.result !== text) { assign(suffix + 1); return; }
-        const existing = books.get(id);
-        existing.onsuccess = () => {
-          entry = existing.result || {id, title, count, index: suffix ? 0 : Number(get(legacyKey)) || 0, ended:false, opened:Date.now()};
-          if (!entry.cover && cover && suffix === 0) entry = {...entry, cover};
-          if (!existing.result || read.result === undefined) texts.put(text, id);
-          if (!existing.result || (entry.cover && entry.cover !== existing.result.cover)) books.put(entry);
-        };
-      };
+function putOnShelf(text, title, count, legacyKey, cover = null) {
+  return queueShelfWrite(async () => {
+    if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+    let id = legacyKey, suffix = 0, existingText = null;
+    for (;;) {
+      id = suffix ? `${legacyKey}:${suffix}` : legacyKey;
+      const record = await dbGet('texts', id);
+      if (!record) { existingText = null; break; }
+      let existing = null;
+      try { existing = await decryptShelfText(record, 'in-focus-text:' + id); } catch {}
+      if (existing === text) { existingText = existing; break; }
+      suffix++;
+      if (suffix > 10000) throw new Error('Слишком много копий книги.');
     }
-    tx.onabort = () => reject(tx.error || new Error('Операция с полкой отменена.'));
-    tx.oncomplete = () => resolve(entry);
-    assign(0);
+    let existingMeta = null;
+    const bookRecord = await dbGet('books', id);
+    if (bookRecord && bookRecord.enc) {
+      try { existingMeta = await decryptShelfJson(bookRecord.enc, 'in-focus-book:' + id); } catch {}
+    }
+    let entry = existingMeta
+      ? {...existingMeta}
+      : {title, count, index: suffix ? 0 : Number(get(legacyKey)) || 0, ended:false, opened:Date.now()};
+    entry.id = id;
+    if (!entry.cover && cover && suffix === 0) entry = {...entry, cover};
+    const bookChanged = !existingMeta || (entry.cover && entry.cover !== existingMeta.cover);
+    if (bookChanged) await dbPut('books', {id, enc: await encryptShelfJson(entry, 'in-focus-book:' + id)});
+    if (!existingMeta || existingText === null) {
+      await dbPut('texts', await encryptShelfText(text, 'in-focus-text:' + id), id);
+    }
+    return entry;
   });
 }
 async function shelfBackup() {
-  const db = await openShelf();
-  const books = await new Promise((resolve, reject) => {
-    const tx = db.transaction(['books', 'texts'], 'readonly');
-    const result = [];
-    const request = tx.objectStore('books').getAll();
-    request.onsuccess = () => {
-      const items = request.result;
-      if (!items.length) { resolve(result); return; }
-      const texts = tx.objectStore('texts');
-      let pending = items.length;
-      for (const item of items) {
-        const textRequest = texts.get(item.id);
-        textRequest.onsuccess = () => {
-          if (typeof textRequest.result === 'string') result.push({...item, text:textRequest.result});
-          if (--pending === 0) resolve(result);
-        };
-        textRequest.onerror = () => { if (--pending === 0) resolve(result); };
-      }
-    };
-    request.onerror = () => reject(request.error);
-  });
+  if (!shelfKey) throw new Error('Полка заблокирована паролем.');
+  const records = await dbGetAll('books');
+  const books = [];
+  for (const record of records) {
+    if (!record || typeof record.id !== 'string' || !record.enc) continue;
+    try {
+      const meta = await decryptShelfJson(record.enc, 'in-focus-book:' + record.id);
+      const textRecord = await dbGet('texts', record.id);
+      if (!textRecord || !textRecord.ct) continue;
+      const text = await decryptShelfText(textRecord, 'in-focus-text:' + record.id);
+      books.push({...meta, id:record.id, text});
+    } catch {}
+  }
   return books.sort((a, b) => (b.opened || 0) - (a.opened || 0));
 }
-async function importShelfBackup(data) {
+function importShelfBackup(data) {
+  return queueShelfWrite(async () => {
+  if (!shelfKey) throw new Error('Полка заблокирована паролем.');
   const list = Array.isArray(data?.books) ? data.books : Array.isArray(data) ? data : null;
   if (!list) throw new Error('Это не файл полки «В фокусе».');
+  if (list.length > LIMIT_BACKUP_BOOKS) throw new Error('В файле слишком много книг.');
+  const existing = new Map();
+  for (const record of await dbGetAll('books')) {
+    if (!record || typeof record.id !== 'string' || !record.enc) continue;
+    try { existing.set(record.id, await decryptShelfJson(record.enc, 'in-focus-book:' + record.id)); } catch {}
+  }
   const records = new Map();
   for (const raw of list) {
     if (!raw || typeof raw.text !== 'string' || !raw.text.trim()) continue;
+    if (raw.text.length > 20 * 1024 * 1024) continue;
     const content = tokenize(raw.text);
     const id = typeof raw.id === 'string' && raw.id.startsWith('book:') ? raw.id : identify(raw.text);
     const title = (typeof raw.title === 'string' && raw.title.trim()) ? raw.title.trim().slice(0, 300) : 'Без названия';
     const count = content.words.length;
     const rawIndex = Number.isFinite(Number(raw.index)) ? Math.trunc(Number(raw.index)) : 0;
     const index = Math.max(0, Math.min(count - 1, rawIndex));
-    const cover = typeof raw.cover === 'string' && raw.cover.startsWith('data:image/') && raw.cover.length <= 400000 ? raw.cover : null;
+    const cover = typeof raw.cover === 'string'
+      && /^data:image\/(?:jpeg|jpg|png|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/u.test(raw.cover)
+      && raw.cover.length <= 400000 ? raw.cover : null;
     records.set(id, {
       text: raw.text,
       book: {
-        id, title, count, index,
+        title, count, index,
         ended: Boolean(raw.ended) && index >= count - 1,
         opened: Number.isFinite(Number(raw.opened)) ? Number(raw.opened) : Date.now(),
         ...(cover ? {cover} : {}),
@@ -77388,35 +77763,44 @@ async function importShelfBackup(data) {
   }
   if (!records.size) throw new Error('В файле нет книг для импорта.');
   let added = 0, updated = 0;
+  const prepared = [];
+  for (const [id, item] of records) {
+    const previous = existing.get(id);
+    let book;
+    if (previous) {
+      updated++;
+      book = {...previous, ...item.book, opened: Math.max(previous.opened || 0, item.book.opened), cover: item.book.cover || previous.cover};
+      if (!book.cover) delete book.cover;
+    } else {
+      added++;
+      book = item.book;
+    }
+    prepared.push({id, book, text:item.text});
+  }
+  // Шифруем все записи до транзакции: внутри транзакции IndexedDB нельзя ждать асинхронный WebCrypto.
+  const encryptedBooks = [], encryptedTexts = [];
+  for (const item of prepared) {
+    encryptedBooks.push({id:item.id, enc:await encryptShelfJson(item.book, 'in-focus-book:' + item.id)});
+    encryptedTexts.push({id:item.id, enc:await encryptShelfText(item.text, 'in-focus-text:' + item.id)});
+  }
   const db = await openShelf();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(['books', 'texts'], 'readwrite');
     const books = tx.objectStore('books');
     const texts = tx.objectStore('texts');
-    for (const {book, text} of records.values()) {
-      const read = books.get(book.id);
-      read.onsuccess = () => {
-        const existing = read.result;
-        if (existing) {
-          updated++;
-          const merged = {...existing, ...book, opened: Math.max(existing.opened || 0, book.opened), cover: book.cover || existing.cover};
-          if (!merged.cover) delete merged.cover;
-          books.put(merged);
-        } else {
-          added++;
-          books.put(book);
-        }
-        texts.put(text, book.id);
-      };
+    for (let i = 0; i < prepared.length; i++) {
+      books.put(encryptedBooks[i]);
+      texts.put(encryptedTexts[i].enc, encryptedTexts[i].id);
     }
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Импорт отменён.'));
   });
-  const all = await shelfTransaction(['books'], 'readonly', tx => tx.objectStore('books').getAll());
-  for (const book of all) shelf.set(book.id, book);
+  for (const item of prepared) shelf.set(item.id, {id:item.id, ...item.book});
   paintShelf();
-  return {added, updated, total: all.length};
+  const total = (await dbGetAllKeys('books')).length;
+  return {added, updated, total};
+  });
 }
 function bytesFromBase64Url(value) {
   const base64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
@@ -77429,16 +77813,26 @@ async function decodeArticleHash() {
   const match = /^#article=([A-Za-z0-9._-]+)$/.exec(location.hash);
   if (!match) return null;
   const payload = match[1];
+  if (payload.length > 4000000) throw new Error('слишком большая ссылка со статьёй.');
   let bytes = bytesFromBase64Url(payload.replace(/^(?:gz|raw)\./, ''));
+  if (bytes.length > LIMIT_ARTICLE_BYTES) throw new Error('статья в ссылке слишком большая.');
   if (payload.startsWith('gz.')) {
     if (typeof DecompressionStream !== 'function') throw new Error('браузер не умеет распаковывать данные.');
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-    bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    try {
+      bytes = await readStreamLimited(stream, LIMIT_ARTICLE_BYTES, 'статья в ссылке слишком большая после распаковки.');
+    } catch (error) {
+      if (error?.message?.includes('слишком большая')) throw error;
+      throw new Error('не удалось распаковать статью из ссылки.');
+    }
   } else if (!payload.startsWith('raw.')) {
     throw new Error('неизвестный формат ссылки.');
   }
-  const data = JSON.parse(utf8.decode(bytes));
-  if (typeof data?.text !== 'string' || !data.text.trim()) throw new Error('текст статьи пустой.');
+  if (bytes.length > LIMIT_ARTICLE_BYTES) throw new Error('статья в ссылке слишком большая.');
+  let data;
+  try { data = JSON.parse(utf8.decode(bytes)); } catch { throw new Error('не удалось разобрать статью из ссылки.'); }
+  if (data?.app !== 'in-focus' || typeof data?.text !== 'string' || !data.text.trim()) throw new Error('текст статьи пустой.');
+  if (data.text.length > LIMIT_ARTICLE_BYTES) throw new Error('статья в ссылке слишком большая.');
   return {
     title: typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 300) : 'Статья',
     text: data.text,
@@ -77471,21 +77865,199 @@ async function openArticleFromHash() {
     $('message').textContent = error?.message || 'Не удалось открыть статью.';
   }
 }
+// Диалог ввода пароля (общий для разблокировки полки, экспорта, импорта и защиты).
+let passResolve = null;
+function askPassword(options = {}) {
+  const {
+    title = 'Пароль', text = '', confirm = false, submitLabel = 'ОК',
+    cancelLabel = 'Отмена', minLength = 0, showError = '',
+  } = options;
+  return new Promise(resolve => {
+    passResolve = resolve;
+    $('passTitle').textContent = title;
+    $('passText').textContent = text;
+    $('passConfirmWrap').hidden = !confirm;
+    $('passInput').value = '';
+    $('passConfirm').value = '';
+    $('passInput').setAttribute('autocomplete', confirm ? 'new-password' : 'current-password');
+    $('passOk').textContent = submitLabel;
+    $('passCancel').textContent = cancelLabel;
+    $('passError').textContent = showError;
+    $('passDialog').dataset.minLength = String(minLength);
+    $('passDialog').dataset.confirm = confirm ? '1' : '';
+    $('passDialog').showModal();
+    setTimeout(() => $('passInput').focus(), 0);
+  });
+}
+function finishPasswordDialog(value) {
+  const resolve = passResolve;
+  passResolve = null;
+  if ($('passDialog').open) $('passDialog').close();
+  resolve?.(value);
+}
+$('passCancel').onclick = () => finishPasswordDialog(null);
+$('passForm').onsubmit = event => {
+  event.preventDefault();
+  const password = $('passInput').value;
+  const minLength = Number($('passDialog').dataset.minLength) || 0;
+  if (password.length < minLength) {
+    $('passError').textContent = `Пароль должен быть не короче ${minLength} символов.`;
+    return;
+  }
+  if ($('passDialog').dataset.confirm === '1' && password !== $('passConfirm').value) {
+    $('passError').textContent = 'Пароли не совпадают.';
+    return;
+  }
+  finishPasswordDialog(password);
+};
+$('passDialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  finishPasswordDialog(null);
+});
+function updateSecurityUi() {
+  const status = $('securityStatus');
+  if (!status) return;
+  $('security').hidden = false;
+  const locked = shelfLocked || !shelfKey;
+  if (locked) {
+    status.textContent = 'Полка заблокирована. Введи пароль, чтобы открыть книги.';
+  } else if (shelfKeyMode === 'passphrase') {
+    status.textContent = 'Полка защищена паролем: книги, названия, обложки и прогресс на устройстве зашифрованы (AES-256-GCM) и открываются только после ввода пароля. Экспорт полки тоже шифруется паролем.';
+  } else {
+    status.textContent = 'Полка зашифрована на устройстве (AES-256-GCM): книги, названия, обложки и прогресс хранятся только в зашифрованном виде, ключ привязан к этому устройству. Экспорт полки шифруется паролем. Можно дополнительно защитить полку паролем.';
+  }
+  $('setPassword').hidden = locked;
+  $('setPassword').textContent = !locked && shelfKeyMode === 'passphrase' ? 'Сменить пароль' : 'Защитить паролем';
+  $('removePassword').hidden = locked || shelfKeyMode !== 'passphrase';
+}
+async function unlockShelfPrompt(errorText = '', fromStartup = false) {
+  const password = await askPassword({
+    title: 'Полка защищена паролем',
+    text: 'Введи пароль, чтобы открыть книги на этом устройстве.',
+    submitLabel: 'Открыть',
+    cancelLabel: fromStartup ? 'Позже' : 'Отмена',
+    showError: errorText,
+  });
+  if (password === null) return false;
+  try {
+    $('shelfStatus').hidden = false;
+    $('shelfStatus').textContent = 'Открываю полку…';
+    await unlockShelfWithPassword(password);
+    shelfLocked = false;
+    await migrateShelfEncryption();
+    await loadShelfFromDb();
+    paintShelf();
+    updateSecurityUi();
+    return true;
+  } catch (error) {
+    if (String(error?.message || '') === 'Неверный пароль.') return unlockShelfPrompt('Неверный пароль. Попробуй ещё раз.', fromStartup);
+    $('message').textContent = 'Не удалось открыть полку: ' + (error?.message || 'ошибка');
+    if (shelfLocked) {
+      $('shelfStatus').hidden = false;
+      $('shelfStatus').textContent = 'Полка защищена паролем. Нажми «Защита полки», чтобы ввести пароль и увидеть книги.';
+    }
+    return false;
+  }
+}
+async function initShelf() {
+  try {
+    const state = await initShelfKey();
+    shelfLocked = !state.unlocked;
+    if (shelfLocked) {
+      paintShelf();
+      updateSecurityUi();
+      await unlockShelfPrompt('', true);
+    } else {
+      await migrateShelfEncryption();
+      await loadShelfFromDb();
+      paintShelf();
+      updateSecurityUi();
+    }
+  } catch (error) {
+    $('shelfStatus').hidden = false;
+    $('shelfStatus').textContent = error?.message?.includes('браузер не умеет хранить ключ')
+      ? 'Не удалось включить шифрование полки в этом браузере. Файлы можно читать без добавления на полку.'
+      : 'Хранилище полки недоступно. Файлы можно читать без добавления на полку.';
+    $('security').hidden = true;
+  }
+  await openArticleFromHash();
+}
+$('security').onclick = async () => {
+  if (shelfLocked || !shelfKey) {
+    await unlockShelfPrompt();
+    return;
+  }
+  updateSecurityUi();
+  $('securityDialog').showModal();
+};
+$('closeSecurity').onclick = () => $('securityDialog').close();
+$('securityDialog').addEventListener('click', event => {
+  if (event.target === $('securityDialog')) $('securityDialog').close();
+});
+$('setPassword').onclick = async () => {
+  $('securityDialog').close();
+  const changing = shelfKeyMode === 'passphrase';
+  const password = await askPassword({
+    title: changing ? 'Сменить пароль полки' : 'Защитить полку паролем',
+    text: 'Пароль нигде не хранится. Если забудешь его, книги с полки будет не восстановить (исходные файлы останутся на устройстве). Минимум 8 символов.',
+    confirm: true, minLength: 8, submitLabel: 'Сохранить',
+  });
+  if (password === null) return;
+  try {
+    await setShelfPassword(password);
+    shelfLocked = false;
+    updateSecurityUi();
+    $('message').textContent = changing
+      ? 'Пароль полки изменён.'
+      : 'Полка защищена паролем. Теперь книги открываются только после его ввода.';
+  } catch (error) {
+    $('message').textContent = 'Не удалось защитить полку паролем: ' + (error?.message || 'ошибка');
+  }
+};
+$('removePassword').onclick = async () => {
+  $('securityDialog').close();
+  const password = await askPassword({
+    title: 'Снять пароль полки',
+    text: 'Введи текущий пароль, чтобы снять защиту. Полка останется зашифрованной ключом этого устройства.',
+    submitLabel: 'Снять пароль',
+  });
+  if (password === null) return;
+  try {
+    await shelfKeyRecordPassphrase(password);
+    await removeShelfPassword();
+    updateSecurityUi();
+    $('message').textContent = 'Пароль снят. Полка снова зашифрована ключом этого устройства.';
+  } catch (error) {
+    if (String(error?.message || '') === 'Неверный пароль.') $('message').textContent = 'Неверный пароль — защита не снята.';
+    else $('message').textContent = 'Не удалось снять пароль: ' + (error?.message || 'ошибка');
+  }
+};
 $('resume').onclick = () => readFromShelf($('resume').dataset.id, true);
 $('exportShelf').onclick = async () => {
   $('message').textContent = '';
+  if (shelfLocked || !shelfKey) {
+    $('message').textContent = 'Сначала разблокируй полку паролем.';
+    return;
+  }
   try {
     const books = await shelfBackup();
     if (!books.length) {
       $('message').textContent = 'На полке пока нет книг — экспортировать нечего.';
       return;
     }
-    const json = JSON.stringify({app:'in-focus', version:1, exportedAt:new Date().toISOString(), books});
+    const password = await askPassword({
+      title: 'Зашифровать экспорт полки',
+      text: 'Придумай пароль для файла полки (минимум 8 символов). Он понадобится при импорте на другом устройстве и нигде не сохраняется.',
+      confirm: true, minLength: 8, submitLabel: 'Экспортировать',
+    });
+    if (password === null) return;
+    $('message').textContent = 'Шифрую полку…';
+    const json = await encryptShelfBackup(books, password);
     const stamp = new Date().toISOString().slice(0, 10);
     const name = `В фокусе — полка ${stamp}.json`;
     if (typeof AndroidHost !== 'undefined' && typeof AndroidHost.saveBackup === 'function') {
       AndroidHost.saveBackup(name, json);
-      $('message').textContent = 'Выбери, куда сохранить файл полки.';
+      $('message').textContent = 'Выбери, куда сохранить зашифрованный файл полки.';
       return;
     }
     const url = URL.createObjectURL(new Blob([json], {type:'application/json'}));
@@ -77496,9 +78068,9 @@ $('exportShelf').onclick = async () => {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    $('message').textContent = `Полка экспортирована: книг — ${books.length}.`;
-  } catch {
-    $('message').textContent = 'Не удалось экспортировать полку.';
+    $('message').textContent = `Полка экспортирована (зашифрована паролем): книг — ${books.length}.`;
+  } catch (error) {
+    $('message').textContent = `Не удалось экспортировать полку: ${error?.message || 'ошибка'}`;
   }
 };
 $('importShelf').onclick = () => $('importFile').click();
@@ -77508,9 +78080,38 @@ $('importFile').onchange = async () => {
   if (!file) return;
   $('message').textContent = '';
   try {
-    let data;
-    try { data = JSON.parse(await file.text()); }
+    if (file.size > LIMIT_BACKUP_FILE) throw new Error('файл слишком большой.');
+    if (shelfLocked || !shelfKey) throw new Error('сначала разблокируй полку паролем.');
+    let envelope;
+    try { envelope = JSON.parse(await file.text()); }
     catch { throw new Error('файл повреждён или это не JSON.'); }
+    let data = envelope;
+    if (envelope && envelope.encrypted === true) {
+      if (envelope.app !== 'in-focus' || envelope.format !== 'in-focus-backup-v2') {
+        throw new Error('неподдерживаемый формат шифрованного файла.');
+      }
+      let password = await askPassword({
+        title: 'Расшифровать полку',
+        text: 'Введи пароль, которым был зашифрован файл полки.',
+        submitLabel: 'Импортировать',
+      });
+      if (password === null) return;
+      for (;;) {
+        try { data = await decryptShelfBackup(envelope, password); break; }
+        catch (error) {
+          if (!String(error?.message || '').includes('Неверный пароль')) throw error;
+          password = await askPassword({
+            title: 'Расшифровать полку',
+            text: 'Введи пароль, которым был зашифрован файл полки.',
+            submitLabel: 'Импортировать',
+            showError: 'Неверный пароль или файл повреждён. Попробуй ещё раз.',
+          });
+          if (password === null) return;
+        }
+      }
+    } else if (envelope && envelope.encrypted) {
+      throw new Error('неподдерживаемый формат шифрования файла.');
+    }
     const result = await importShelfBackup(data);
     $('message').textContent = `Импорт полки готов: добавлено ${result.added}, обновлено ${result.updated}, всего книг ${result.total}.`;
   } catch (error) {
@@ -77696,13 +78297,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     });
   }).catch(() => {});
 }
-shelfTransaction(['books'], 'readonly', tx => tx.objectStore('books').getAll()).then(books => {
-  for (const book of books) if (!shelf.has(book.id)) shelf.set(book.id, book);
-  paintShelf();
-  return openArticleFromHash();
-}).catch(() => {
-  $('shelfStatus').textContent = 'Хранилище полки недоступно. Файлы можно читать без добавления на полку.';
-});
+void initShelf();
 
 })();
 </script>

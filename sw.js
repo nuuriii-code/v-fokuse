@@ -1,6 +1,6 @@
 'use strict';
 // Service worker: offline shell for the installed reader. Version is filled in by build.py.
-const CACHE = 'in-focus-e57d560432d6';
+const CACHE = 'in-focus-d5a279cbcdd7';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
 const OCR = [
   './vendor/ocr/tesseract.min.js',
